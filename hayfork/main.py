@@ -1,0 +1,188 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+import hashlib
+import json
+import shutil
+
+import mlzlog
+import requests
+import pika
+
+
+@dataclass
+class Config:
+    sc_host: str
+    sc_user: str
+    sc_pw: str
+    rmq_host: str
+    rmq_port: int
+    rmq_queue: str
+    rmq_user: str
+    rmq_pw: str
+    rmq_vhost: str = "/"
+    src: Path = Path("/data")
+    dest: Path = Path("/dest")
+
+
+def get_config():
+    sc_host = os.environ.get("HAYFORK_SC_HOST")
+    if sc_host is None:
+        raise ValueError("No SciCat host configured!")
+    sc_user = os.environ.get("HAYFORK_SC_USER")
+    if sc_user is None:
+        raise ValueError("No SciCat user configured!")
+    sc_pw = os.environ.get("HAYFORK_SC_PW")
+    if sc_pw is None:
+        raise ValueError("No SciCat password configured!")
+    rmq_host = os.environ.get("HAYFORK_RMQ_HOST")
+    if rmq_host is None:
+        raise ValueError("No RabbitMQ host configured!")
+    rmq_port = os.environ.get("HAYFORK_RMQ_PORT")
+    if rmq_port is None:
+        raise ValueError("No RabbitMQ port configured!")
+    rmq_queue = os.environ.get("HAYFORK_RMQ_QUEUE")
+    if rmq_queue is None:
+        raise ValueError("No RabbitMQ queue configured!")
+    rmq_user = os.environ.get("HAYFORK_RMQ_USER")
+    if rmq_user is None:
+        raise ValueError("No RabbitMQ user configured for login!")
+    rmq_pw = os.environ.get("HAYFORK_RMQ_PW")
+    if rmq_pw is None:
+        raise ValueError("No RabbitMQ password configured for login!")
+    config = Config(sc_host, sc_user, sc_pw, rmq_host, rmq_port, rmq_queue, rmq_user, rmq_pw)
+    if (rmq_vhost := os.environ.get("HAYFORK_RMQ_VHOST")) is not None:
+        config.rmq_vhost = rmq_vhost
+    if (src := os.environ.get("HAYFORK_SRC")) is not None:
+        config.src = Path(src)
+    if (dest := os.environ.get("HAYFORK_DEST")) is not None:
+        config.dest = Path(dest)
+    return config
+
+
+@dataclass
+class Message:
+    dataset_id: str
+    datablock_id: str
+    filepath: str
+
+
+@dataclass
+class DataFile:
+    path: str
+    size: int
+    time: str
+    chk: str | None = None
+    uid: str | None = None
+    gid: str | None = None
+    perm: str | None = None
+
+
+# TODO: pure dict enough?
+@dataclass
+class OrigDataBlockUpdate:
+    size: float
+    dataFileList: list[DataFile]
+
+
+class Consumer:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.token = None
+        self.channel = None
+
+    def setup_rabbitmq(self):
+        mlzlog.log.info("Connecting to %s:%s, vhost %s as user %s",
+                        self.cfg.rmq_host, self.cfg.rmq_port,
+                        self.cfg.rmq_vhost, self.cfg.rmq_user)
+        connection = pika.BlockingConnection(pika.ConnectionParameters(
+            self.cfg.rmq_host,
+            self.cfg.rmq_port,
+            self.cfg.rmq_vhost,
+            pika.PlainCredentials(self.cfg.rmq_user, self.cfg.rmq_pw),
+        ))
+        channel = connection.channel()
+        mlzlog.log.info("Decrlaring queue %s", self.cfg.rmq_queue)
+        channel.queue_declare(queue=self.cfg.rmq_queue, durable=True)
+        # TODO: when we multithread, we can go to num_threads? or do we rather use another container?
+        #       should this still be higher? performance probably does not matter that much here
+        channel.basic_qos(prefetch_count=1)
+        channel.basic_consume(queue=self.cfg.rmq_queue, on_message_callback=self.callback)
+        mlzlog.log.info("Starting to consume. Waiting for messages...")
+        channel.start_consuming()
+
+    def callback(self, ch, method, properties, body):
+        # parse message
+        msg = Message(**json.loads(body))
+        # work
+        mlzlog.log.info("Recieved message %r", msg)
+        self.work(msg)
+        ch.basic_ack(delivery_tag=method.delivery_tag)
+
+    def work(self, msg):
+        # TODO: should we check if the file exists and the hashes match?
+        # copy
+        path = Path(msg.filepath)
+        dest = self.cfg.dest / path.relative_to(self.cfg.src)
+        mlzlog.log.info("%s -> %s", path, dest)
+        shutil.copy2(path, dest)
+        # hash
+        with dest.open("rb", buffering=0) as f:
+            hash = hashlib.file_digest(f, "sha256").hexdigest()
+        mlzlog.log.info("hash: %s", hash)
+        self.update_scicat_entry(msg, hash)
+
+    def update_scicat_entry(self, msg, hash):
+        # TODO: Error Handling!
+        if self.token is None:
+            credentials = {"username": self.cfg.sc_user, "password": self.cfg.sc_pw}
+            r = requests.post(f"{self.cfg.sc_host}/api/v3/auth/ldap", json=credentials)
+            self.token = "Bearer " + r.json().get("access_token")
+
+        # TODO: when invalid
+        headers = {"Authorization": self.token}
+
+        r = requests.get(f"{self.cfg.sc_host}/api/v3/origdatablocks/{msg.datablock_id}",
+                         headers=headers)
+        old = r.json()
+        # TODO: compare dataset_id for sanity check
+        # TODO: depends on https://github.com/SciCatProject/scicat-backend-next/issues/1969
+        #       otherwise change this
+        h = headers | {"If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
+        new = []
+        for file in old["dataFileList"]:
+            if file["path"] == msg.filepath:
+                new.append(file | {"path": "", "chk": hash})
+            else:
+                # rest should not change
+                new.append(file)
+        update = {"size": old["size"], "dataFileList": new}
+        mlzlog.log.info("%s %s %s",
+        #r = requests.patch(
+            f"{self.cfg.sc_host}/api/v3/origdatablocks/{msg.datablock_id}",
+            #headers=h,
+            #json=update,
+            h, update
+        )
+
+    def run(self):
+        self.setup_rabbitmq()
+
+
+def main():
+    config = get_config()
+    mlzlog.initLogging("hayfork", rootlevel='info', logdir=None)  # only to console
+    consumer = Consumer(config)
+    consumer.run()
+
+
+if __name__ == "__main__":
+    main()
+
+# in ingestor client
+# channel.basic_publish(exchange='',
+#                       routing_key="task_queue",
+#                       body=message,
+#                       porperties=pika.BasicProperties(
+#                           delivery_mode = pika.DeliveryMode.Persistent,
+#                       ))
