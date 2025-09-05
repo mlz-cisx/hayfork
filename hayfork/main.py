@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 import hashlib
 import json
 import shutil
@@ -8,56 +9,6 @@ import shutil
 import mlzlog
 import requests
 import pika
-
-
-@dataclass
-class Config:
-    sc_host: str
-    sc_user: str
-    sc_pw: str
-    rmq_host: str
-    rmq_port: int
-    rmq_queue: str
-    rmq_user: str
-    rmq_pw: str
-    rmq_vhost: str = "/"
-    src: Path = Path("/data")
-    dest: Path = Path("/dest")
-
-
-def get_config():
-    sc_host = os.environ.get("SCICAT_HOST")
-    if sc_host is None:
-        raise ValueError("No SciCat host configured!")
-    sc_user = os.environ.get("SCICAT_USER")
-    if sc_user is None:
-        raise ValueError("No SciCat user configured!")
-    sc_pw = os.environ.get("SCICAT_PASSWORD")
-    if sc_pw is None:
-        raise ValueError("No SciCat password configured!")
-    rmq_host = os.environ.get("RMQ_HOST")
-    if rmq_host is None:
-        raise ValueError("No RabbitMQ host configured!")
-    rmq_port = os.environ.get("RMQ_PORT")
-    if rmq_port is None:
-        raise ValueError("No RabbitMQ port configured!")
-    rmq_queue = os.environ.get("RMQ_QUEUE")
-    if rmq_queue is None:
-        raise ValueError("No RabbitMQ queue configured!")
-    rmq_user = os.environ.get("RMQ_USER")
-    if rmq_user is None:
-        raise ValueError("No RabbitMQ user configured for login!")
-    rmq_pw = os.environ.get("RMQ_PASSWORD")
-    if rmq_pw is None:
-        raise ValueError("No RabbitMQ password configured for login!")
-    config = Config(sc_host, sc_user, sc_pw, rmq_host, rmq_port, rmq_queue, rmq_user, rmq_pw)
-    if (rmq_vhost := os.environ.get("RMQ_VHOST")) is not None:
-        config.rmq_vhost = rmq_vhost
-    if (src := os.environ.get("HAYFORK_SRC")) is not None:
-        config.src = Path(src)
-    if (dest := os.environ.get("HAYFORK_DEST")) is not None:
-        config.dest = Path(dest)
-    return config
 
 
 @dataclass
@@ -116,22 +67,22 @@ class Consumer:
         msg = Message(**json.loads(body))
         # work
         mlzlog.log.info("Recieved message %r", msg)
-        self.work(msg)
-        ch.basic_ack(delivery_tag=method.delivery_tag)
-
-    def work(self, msg):
-        # TODO: should we check if the file exists and the hashes match?
-        # copy
+        # hash
         path = Path(msg.filepath)
         dest = self.cfg.dest / path.relative_to(self.cfg.src)
-        mlzlog.log.info("%s -> %s", path, dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, dest)
-        # hash
         with dest.open("rb", buffering=0) as f:
             hash = hashlib.file_digest(f, "sha256").hexdigest()
         mlzlog.log.info("hash: %s", hash)
+        self.work(msg, hash)
         self.update_scicat_entry(msg, hash)
+        ch.basic_ack(delivery_tag=method.delivery_tag)
+
+    def work(self, msg):
+        """Do the work of copying the file, should be implemented in subclasses.
+        returns the hash of the copied file.
+        """
+        # TODO: should we check if the file exists and the hashes match?
+        raise NotImplementedError
 
     def update_scicat_entry(self, msg, hash):
         # TODO: Error Handling!
@@ -158,11 +109,12 @@ class Consumer:
                 # rest should not change
                 new.append(file)
         update = {"size": old["size"], "dataFileList": new}
+        # TODO: retry on 412
         mlzlog.log.info("%s %s %s",
-        #r = requests.patch(
+        # r = requests.patch(
             f"{self.cfg.sc_host}/api/v3/origdatablocks/{msg.datablock_id}",
-            #headers=h,
-            #json=update,
+            # headers=h,
+            # json=update,
             h, update
         )
 
@@ -170,10 +122,84 @@ class Consumer:
         self.setup_rabbitmq()
 
 
+class NFSConsumer(Consumer):
+    def work(self, msg, hash):
+        # copy
+        path = Path(msg.filepath)
+        dest = self.cfg.dest / path.relative_to(self.cfg.src)
+        mlzlog.log.info("%s -> %s", path, dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dest)
+
+
+class S3Consumer(Consumer):
+    pass
+
+
+@dataclass
+class Config:
+    consumerclass: ClassVar[Consumer]
+    sc_host: str
+    sc_user: str
+    sc_pw: str
+    rmq_host: str
+    rmq_port: int
+    rmq_queue: str
+    rmq_user: str
+    rmq_pw: str
+    rmq_vhost: str = "/"
+    src: Path = Path("/data")
+    dest: Path = Path("/dest")
+
+
+def get_config():
+    consumer = os.environ.get("HAYFORK_CONSUMER")
+    if consumer == "NFS":
+        consumer = NFSConsumer
+    elif consumer == "S3":
+        consumer = S3Consumer
+    else:
+        raise ValueError(
+            "No consumer type found! Specify one of 'NFS' or 'S3' in HAYFORK_CONSUMER"
+        )
+    sc_host = os.environ.get("SCICAT_HOST")
+    if sc_host is None:
+        raise ValueError("No SciCat host configured!")
+    sc_user = os.environ.get("SCICAT_USER")
+    if sc_user is None:
+        raise ValueError("No SciCat user configured!")
+    sc_pw = os.environ.get("SCICAT_PASSWORD")
+    if sc_pw is None:
+        raise ValueError("No SciCat password configured!")
+    rmq_host = os.environ.get("RMQ_HOST")
+    if rmq_host is None:
+        raise ValueError("No RabbitMQ host configured!")
+    rmq_port = os.environ.get("RMQ_PORT")
+    if rmq_port is None:
+        raise ValueError("No RabbitMQ port configured!")
+    rmq_queue = os.environ.get("RMQ_QUEUE")
+    if rmq_queue is None:
+        raise ValueError("No RabbitMQ queue configured!")
+    rmq_user = os.environ.get("RMQ_USER")
+    if rmq_user is None:
+        raise ValueError("No RabbitMQ user configured for login!")
+    rmq_pw = os.environ.get("RMQ_PASSWORD")
+    if rmq_pw is None:
+        raise ValueError("No RabbitMQ password configured for login!")
+    config = Config(sc_host, sc_user, sc_pw, rmq_host, rmq_port, rmq_queue, rmq_user, rmq_pw)
+    if (rmq_vhost := os.environ.get("RMQ_VHOST")) is not None:
+        config.rmq_vhost = rmq_vhost
+    if (src := os.environ.get("HAYFORK_SRC")) is not None:
+        config.src = Path(src)
+    if (dest := os.environ.get("HAYFORK_DEST")) is not None:
+        config.dest = Path(dest)
+    return config
+
+
 def main():
     config = get_config()
     mlzlog.initLogging("hayfork", rootlevel='info', logdir=None)  # only to console
-    consumer = Consumer(config)
+    consumer = config.consumerclass(config)
     consumer.run()
 
 
