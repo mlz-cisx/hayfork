@@ -26,32 +26,32 @@ class Config:
 
 
 def get_config():
-    sc_host = os.environ.get("HAYFORK_SC_HOST")
+    sc_host = os.environ.get("SCICAT_HOST")
     if sc_host is None:
         raise ValueError("No SciCat host configured!")
-    sc_user = os.environ.get("HAYFORK_SC_USER")
+    sc_user = os.environ.get("SCICAT_USER")
     if sc_user is None:
         raise ValueError("No SciCat user configured!")
-    sc_pw = os.environ.get("HAYFORK_SC_PW")
+    sc_pw = os.environ.get("SCICAT_PASSWORD")
     if sc_pw is None:
         raise ValueError("No SciCat password configured!")
-    rmq_host = os.environ.get("HAYFORK_RMQ_HOST")
+    rmq_host = os.environ.get("RMQ_HOST")
     if rmq_host is None:
         raise ValueError("No RabbitMQ host configured!")
-    rmq_port = os.environ.get("HAYFORK_RMQ_PORT")
+    rmq_port = os.environ.get("RMQ_PORT")
     if rmq_port is None:
         raise ValueError("No RabbitMQ port configured!")
-    rmq_queue = os.environ.get("HAYFORK_RMQ_QUEUE")
+    rmq_queue = os.environ.get("RMQ_QUEUE")
     if rmq_queue is None:
         raise ValueError("No RabbitMQ queue configured!")
-    rmq_user = os.environ.get("HAYFORK_RMQ_USER")
+    rmq_user = os.environ.get("RMQ_USER")
     if rmq_user is None:
         raise ValueError("No RabbitMQ user configured for login!")
-    rmq_pw = os.environ.get("HAYFORK_RMQ_PW")
+    rmq_pw = os.environ.get("RMQ_PASSWORD")
     if rmq_pw is None:
         raise ValueError("No RabbitMQ password configured for login!")
     config = Config(sc_host, sc_user, sc_pw, rmq_host, rmq_port, rmq_queue, rmq_user, rmq_pw)
-    if (rmq_vhost := os.environ.get("HAYFORK_RMQ_VHOST")) is not None:
+    if (rmq_vhost := os.environ.get("RMQ_VHOST")) is not None:
         config.rmq_vhost = rmq_vhost
     if (src := os.environ.get("HAYFORK_SRC")) is not None:
         config.src = Path(src)
