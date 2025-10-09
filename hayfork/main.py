@@ -72,8 +72,7 @@ class Consumer:
         mlzlog.log.info("Recieved message %r", msg)
         # hash
         path = Path(msg.filepath)
-        dest = self.cfg.dest / path.relative_to(self.cfg.src)
-        with dest.open("rb", buffering=0) as f:
+        with path.open("rb", buffering=0) as f:
             hash = hashlib.file_digest(f, "sha256").hexdigest()
         mlzlog.log.info("hash: %s", hash)
         self.work(msg, hash)
