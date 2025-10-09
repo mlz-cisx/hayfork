@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 import hashlib
@@ -9,6 +10,10 @@ import shutil
 import mlzlog
 import requests
 import pika
+
+
+class PreconditionFailed(RuntimeError):
+    """Request precondition failed"""
 
 
 @dataclass
@@ -40,6 +45,7 @@ class Consumer:
     def __init__(self, cfg):
         self.cfg = cfg
         self.token = None
+        self.expires = None
         self.channel = None
 
     def setup_rabbitmq(self):
@@ -55,8 +61,6 @@ class Consumer:
         channel = connection.channel()
         mlzlog.log.info("Decrlaring queue %s", self.cfg.rmq_queue)
         channel.queue_declare(queue=self.cfg.rmq_queue, durable=True)
-        # TODO: when we multithread, we can go to num_threads? or do we rather use another container?
-        #       should this still be higher? performance probably does not matter that much here
         channel.basic_qos(prefetch_count=1)
         channel.basic_consume(queue=self.cfg.rmq_queue, on_message_callback=self.callback)
         mlzlog.log.info("Starting to consume. Waiting for messages...")
@@ -65,7 +69,6 @@ class Consumer:
     def callback(self, ch, method, properties, body):
         # parse message
         msg = Message(**json.loads(body))
-        # work
         mlzlog.log.info("Recieved message %r", msg)
         # hash
         path = Path(msg.filepath)
@@ -74,24 +77,55 @@ class Consumer:
             hash = hashlib.file_digest(f, "sha256").hexdigest()
         mlzlog.log.info("hash: %s", hash)
         self.work(msg, hash)
-        self.update_scicat_entry(msg, hash)
+        self.update_scicat(msg, hash)
         ch.basic_ack(delivery_tag=method.delivery_tag)
 
-    def work(self, msg):
-        """Do the work of copying the file, should be implemented in subclasses.
-        returns the hash of the copied file.
-        """
-        # TODO: should we check if the file exists and the hashes match?
-        raise NotImplementedError
+    def check_login(self):
+        if self.token and self.expires and self.expires.timestamp() > datetime.now().timestamp():
+            return
+        credentials = {"username": self.cfg.sc_user, "password": self.cfg.sc_pw}
+        r = requests.post(f"{self.cfg.sc_host}/api/v3/auth/ldap", json=credentials)
+        data = r.json()
+        self.token = "Bearer " + data.get("access_token")
+        self.expires = datetime.fromisoformat(data["created"]) \
+            + timedelta(seconds=data["ttl"])
 
-    def update_scicat_entry(self, msg, hash):
-        # TODO: Error Handling!
-        if self.token is None:
-            credentials = {"username": self.cfg.sc_user, "password": self.cfg.sc_pw}
-            r = requests.post(f"{self.cfg.sc_host}/api/v3/auth/ldap", json=credentials)
-            self.token = "Bearer " + r.json().get("access_token")
+    def update_scicat(self, msg, hash):
+        while True:
+            try:
+                self.update_dataset(msg, hash)
+            except PreconditionFailed:
+                mlzlog.log.info("Got HTTP 412, retrying dataset update")
+                continue
+            break
+        while True:
+            try:
+                self.update_datablock(msg, hash)
+            except PreconditionFailed:
+                mlzlog.log.info("Got HTTP 412, retrying datablock update")
+                continue
+            break
 
-        # TODO: when invalid
+    def update_dataset(self, msg, hash):
+        self.check_login()
+        headers = {"Authorization": self.token}
+        r = requests.get(f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
+                         headers=headers)
+        old = r.json()
+        if 'sourceFolderHost' in old:
+            return
+        h = headers | {"If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
+        update = {"sourceFolderHost": self.get_source_folder_host()}
+        r = requests.patch(
+            f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
+            headers=h,
+            json=update,
+        )
+        if r.status_code == 412:
+            raise PreconditionFailed()
+
+    def update_datablock(self, msg, hash):
+        self.check_login()
         headers = {"Authorization": self.token}
 
         r = requests.get(f"{self.cfg.sc_host}/api/v3/origdatablocks/{msg.datablock_id}",
@@ -110,16 +144,27 @@ class Consumer:
                 new.append(file)
         update = {"size": old["size"], "dataFileList": new}
         # TODO: retry on 412
-        mlzlog.log.info("%s %s %s",
-        # r = requests.patch(
+        r = requests.patch(
             f"{self.cfg.sc_host}/api/v3/origdatablocks/{msg.datablock_id}",
-            # headers=h,
-            # json=update,
-            h, update
+            headers=h,
+            json=update,
         )
+        if r.status_code == 412:
+            raise PreconditionFailed()
 
     def run(self):
         self.setup_rabbitmq()
+
+    def work(self, msg):
+        """Do the work of copying the file, should be implemented in subclasses.
+        returns the hash of the copied file.
+        """
+        # TODO: should we check if the file exists and the hashes match?
+        raise NotImplementedError
+
+    def get_source_folder_host(self, msg):
+        """Get the implementation specific sourceFolderHost"""
+        raise NotImplementedError
 
 
 class NFSConsumer(Consumer):
@@ -130,6 +175,13 @@ class NFSConsumer(Consumer):
         mlzlog.log.info("%s -> %s", path, dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
+
+    def get_source_folder_host(self, msg):
+        path = Path(msg.filepath)
+        # TODO: From another config var?
+        dest = Path("/Local/extstore/scicat-test/dest") / path.relative_to(self.cfg.src)
+        srv = "jcnsnfs.jcns.frm2.tum.de"
+        return f"nfs://{srv}:{dest}"
 
 
 class S3Consumer(Consumer):
