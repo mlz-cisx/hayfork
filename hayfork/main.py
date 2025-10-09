@@ -125,6 +125,7 @@ class Consumer:
         path = Path(msg.filepath)
         dest = self.cfg.dest / path.relative_to(self.cfg.src)
         mlzlog.log.info("%s -> %s", path, dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
         # hash
         with dest.open("rb", buffering=0) as f:
