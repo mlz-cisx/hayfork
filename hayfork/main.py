@@ -122,6 +122,7 @@ class Consumer:
         )
         if r.status_code == 412:
             raise PreconditionFailed()
+        mlzlog.log.info("sourceFolderHost update result: %r", r)
 
     def update_datablock(self, msg, hash):
         self.check_login()
