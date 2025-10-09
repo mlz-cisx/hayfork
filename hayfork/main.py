@@ -177,11 +177,8 @@ class NFSConsumer(Consumer):
         shutil.copy2(path, dest)
 
     def get_source_folder_host(self, msg):
-        path = Path(msg.filepath)
         # TODO: From another config var?
-        dest = Path("/Local/extstore/scicat-test/dest") / path.relative_to(self.cfg.src)
-        srv = "jcnsnfs.jcns.frm2.tum.de"
-        return f"nfs://{srv}:{dest}"
+        return "nfs://jcnsnfs.jcns.frm2.tum.de"
 
 
 class S3Consumer(Consumer):
