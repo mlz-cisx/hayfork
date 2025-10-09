@@ -2,7 +2,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import ClassVar
+from typing import Type
 import hashlib
 import json
 import shutil
@@ -190,7 +190,7 @@ class S3Consumer(Consumer):
 
 @dataclass
 class Config:
-    consumerclass: Consumer
+    consumerclass: Type[Consumer]
     sc_host: str
     sc_user: str
     sc_pw: str
