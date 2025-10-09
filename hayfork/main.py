@@ -114,7 +114,7 @@ class Consumer:
         if 'sourceFolderHost' in old:
             return
         h = headers | {"If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
-        update = {"sourceFolderHost": self.get_source_folder_host()}
+        update = {"sourceFolderHost": self.get_source_folder_host(msg)}
         r = requests.patch(
             f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
             headers=h,
