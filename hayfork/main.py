@@ -238,7 +238,7 @@ def get_config():
     rmq_pw = os.environ.get("RMQ_PASSWORD")
     if rmq_pw is None:
         raise ValueError("No RabbitMQ password configured for login!")
-    config = Config(sc_host, sc_user, sc_pw, rmq_host, rmq_port, rmq_queue, rmq_user, rmq_pw)
+    config = Config(consumer, sc_host, sc_user, sc_pw, rmq_host, rmq_port, rmq_queue, rmq_user, rmq_pw)
     if (rmq_vhost := os.environ.get("RMQ_VHOST")) is not None:
         config.rmq_vhost = rmq_vhost
     if (src := os.environ.get("HAYFORK_SRC")) is not None:
