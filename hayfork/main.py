@@ -190,7 +190,7 @@ class S3Consumer(Consumer):
 
 @dataclass
 class Config:
-    consumerclass: ClassVar[Consumer]
+    consumerclass: Consumer
     sc_host: str
     sc_user: str
     sc_pw: str
