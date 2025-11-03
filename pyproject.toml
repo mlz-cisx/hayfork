@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=62.6", "setuptools_scm>=7.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hayfork"
+dynamic = ["version"]
+authors = [
+    {name = "Christian Felder", email = "c.felder@fz-juelich.de"},
+    {name = "Alexander Zaft", email = "a.zaft@fz-juelich.de"},
+    { name = "Florian Koch", email = "florian.koch@frm2.tum.de" },
+]
+description = "File syncer"
+readme = "README.md"
+requires-python = ">= 3.11"
+license = {text = "GPL-2.0-or-later"}
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Natural Language :: English",
+    "License :: OSI Approved :: GNU General Public License v2 or later (GPLv2+)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "pika",
+    "requests",
+    "mlzlog",
+]
+
+[project.scripts]
+hayfork = "hayfork.main:main"
+
+[tool.setuptools.packages.find]
+include = ["hayfork"]
+
+[tool.setuptools_scm]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = ["ANN", "D1", "D203", "D213", "EM1", "ERA", "FIX", "N8",
+          "PLR09", "PLR2004", "TD", "TRY003"]
+mccabe.max-complexity = 35

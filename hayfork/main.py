@@ -4,9 +4,8 @@ import os
 import shutil
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Type
 
 import mlzlog
 import pika
@@ -14,7 +13,7 @@ import requests
 
 
 class PreconditionFailed(RuntimeError):
-    """Request precondition failed"""
+    """Request precondition failed."""
 
 
 @dataclass
@@ -67,7 +66,7 @@ class Consumer:
         mlzlog.log.info("Starting to consume. Waiting for messages...")
         channel.start_consuming()
 
-    def callback(self, ch, method, properties, body):
+    def callback(self, ch, method, _properties, body):
         try:
             # parse message
             msg = Message(**json.loads(body))
@@ -75,38 +74,40 @@ class Consumer:
             # hash
             path = Path(msg.filepath)
             with path.open("rb", buffering=0) as f:
-                hash = hashlib.file_digest(f, "sha256").hexdigest()
-            mlzlog.log.info("hash: %s", hash)
-            self.work(msg, hash)
-            self.update_scicat(msg, hash)
+                filehash = hashlib.file_digest(f, "sha256").hexdigest()
+            mlzlog.log.info("hash: %s", filehash)
+            self.work(msg, filehash)
+            self.update_scicat(msg, filehash)
             ch.basic_ack(delivery_tag=method.delivery_tag)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             mlzlog.log.exception(
                 "Failed to process message. "
                 "Body: %r, Error: %r",
                 body,
-                e
+                e,
             )
             # ATTENTION: if no dead letter exchange is configured for the queue,
             # this will discard messages which threw an exception
             ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
 
     def check_login(self):
-        if self.token and self.expires and self.expires.timestamp() > datetime.now().timestamp():
+        if self.token and self.expires and \
+           self.expires.timestamp() > datetime.now(tz=UTC).timestamp():
             return
         credentials = {"username": self.cfg.sc_user,
                        "password": self.cfg.sc_pw}
         r = requests.post(
-            f"{self.cfg.sc_host}/api/v3/auth/ldap", json=credentials)
+            f"{self.cfg.sc_host}/api/v3/auth/ldap", json=credentials, timeout=5)
         data = r.json()
         self.token = "Bearer " + data.get("access_token")
+        # created has offset Z == UTC
         self.expires = datetime.fromisoformat(data["created"]) \
             + timedelta(seconds=data["ttl"])
 
-    def update_scicat(self, msg, hash):
+    def update_scicat(self, msg, filehash):
         while True:
             try:
-                self.update_dataset(msg, hash)
+                self.update_dataset(msg, filehash)
             except PreconditionFailed:
                 mlzlog.log.info("Got HTTP 412, retrying dataset update")
                 time.sleep(0.05)
@@ -114,23 +115,23 @@ class Consumer:
             break
         while True:
             try:
-                self.update_datablock(msg, hash)
+                self.update_datablock(msg, filehash)
             except PreconditionFailed:
                 mlzlog.log.info("Got HTTP 412, retrying datablock update")
                 time.sleep(0.05)
                 continue
             break
 
-    def update_dataset(self, msg, hash):
+    def update_dataset(self, msg, _filehash):
         self.check_login()
         headers = {"Authorization": self.token}
         r = requests.get(f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
-                         headers=headers)
+                         headers=headers, timeout=5)
         old = r.json()
         current_folder = old.get("sourceFolder")
         source_folder = self.get_updated_source_folder(msg, current_folder)
         sfh = self.get_source_folder_host(msg)
-        if old.get('sourceFolderHost') == sfh and current_folder == source_folder:
+        if old.get("sourceFolderHost") == sfh and current_folder == source_folder:
             return
         h = headers | {
             "If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
@@ -142,18 +143,19 @@ class Consumer:
             f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
             headers=h,
             json=update,
+            timeout=5,
         )
         if r.status_code == 412:
-            raise PreconditionFailed()
+            raise PreconditionFailed
         r.raise_for_status()
         mlzlog.log.info("sourceFolderHost update result: %r", r)
 
-    def update_datablock(self, msg, hash):
+    def update_datablock(self, msg, _filehash):
         self.check_login()
         headers = {"Authorization": self.token}
 
         r = requests.get(f"{self.cfg.sc_host}/api/v3/origdatablocks/{msg.datablock_id}",
-                         headers=headers)
+                         headers=headers, timeout=5)
         old = r.json()
         # TODO: compare dataset_id for sanity check
         # TODO: depends on https://github.com/SciCatProject/scicat-backend-next/issues/1969
@@ -176,17 +178,19 @@ class Consumer:
             f"{self.cfg.sc_host}/api/v3/origdatablocks/{msg.datablock_id}",
             headers=h,
             json=update,
+            timeout=5,
         )
         if r.status_code == 412:
-            raise PreconditionFailed()
+            raise PreconditionFailed
         r.raise_for_status()
 
     def run(self):
         self.setup_rabbitmq()
 
     def work(self, msg):
-        """Do the work of copying the file, should be implemented in subclasses.
-        returns the hash of the copied file.
+        """Do the work of copying the file.
+
+        Should be implemented in subclasses. Returns the hash of the copied file.
         """
         # TODO: should we check if the file exists and the hashes match?
         raise NotImplementedError
@@ -201,7 +205,7 @@ class Consumer:
 
 
 class NFSConsumer(Consumer):
-    def work(self, msg, hash):
+    def work(self, msg, _hash):
         # copy
         path = Path(msg.filepath)
         dest = self.cfg.dest / path.relative_to(self.cfg.src)
@@ -209,11 +213,11 @@ class NFSConsumer(Consumer):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
 
-    def get_source_folder_host(self, msg):
+    def get_source_folder_host(self, _msg):
         # TODO: From another config var?
         return "nfs://jcnsnfs.jcns.frm2.tum.de"
 
-    def get_updated_source_folder(self, msg, current_folder):
+    def get_updated_source_folder(self, _msg, current_folder):
         if self.cfg.sf_rewrite is None:
             return current_folder
         orig, new = self.cfg.sf_rewrite
@@ -228,7 +232,7 @@ class S3Consumer(Consumer):
 
 @dataclass
 class Config:
-    consumerclass: Type[Consumer]
+    consumerclass: type[Consumer]
     sc_host: str
     sc_user: str
     sc_pw: str
@@ -252,7 +256,7 @@ def get_config():
         consumer = S3Consumer
     else:
         raise ValueError(
-            "No consumer type found! Specify one of 'NFS' or 'S3' in HAYFORK_CONSUMER"
+            "No consumer type found! Specify one of 'NFS' or 'S3' in HAYFORK_CONSUMER",
         )
     sc_host = os.environ.get("SCICAT_HOST")
     if sc_host is None:
@@ -287,9 +291,9 @@ def get_config():
     if (dest := os.environ.get("HAYFORK_DEST")) is not None:
         config.dest = Path(dest)
     if (sf_rewrite := os.environ.get("HAYFORK_SOURCE_FOLDER_REWRITE")) is not None:
-        if ':' not in sf_rewrite:
+        if ":" not in sf_rewrite:
             raise ValueError(
-                "HAYFORK_SOURCE_FOLDER_REWRITE should be formatted like original_prefix:new_prefix"
+                "HAYFORK_SOURCE_FOLDER_REWRITE should be formatted like original_prefix:new_prefix",
             )
         orig, new = sf_rewrite.split(":")
         config.sf_rewrite = (Path(orig), Path(new))
@@ -298,7 +302,7 @@ def get_config():
 
 def main():
     config = get_config()
-    mlzlog.initLogging("hayfork", rootlevel='info',
+    mlzlog.initLogging("hayfork", rootlevel="info",
                        logdir=None)  # only to console
     consumer = config.consumerclass(config)
     consumer.run()
@@ -308,7 +312,7 @@ if __name__ == "__main__":
     main()
 
 # in ingestor client
-# channel.basic_publish(exchange='',
+# channel.basic_publish(exchange="",
 #                       routing_key="task_queue",
 #                       body=message,
 #                       porperties=pika.BasicProperties(
