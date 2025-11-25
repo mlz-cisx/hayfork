@@ -1,15 +1,16 @@
+import hashlib
+import json
 import os
+import shutil
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Type
-import hashlib
-import json
-import shutil
 
 import mlzlog
-import requests
 import pika
+import requests
 
 
 class PreconditionFailed(RuntimeError):
@@ -95,6 +96,7 @@ class Consumer:
                 self.update_dataset(msg, hash)
             except PreconditionFailed:
                 mlzlog.log.info("Got HTTP 412, retrying dataset update")
+                time.sleep(0.05)
                 continue
             break
         while True:
@@ -102,6 +104,7 @@ class Consumer:
                 self.update_datablock(msg, hash)
             except PreconditionFailed:
                 mlzlog.log.info("Got HTTP 412, retrying datablock update")
+                time.sleep(0.05)
                 continue
             break
 
