@@ -110,11 +110,12 @@ class Consumer:
         headers = {"Authorization": self.token}
         r = requests.get(f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
                          headers=headers)
+        sfh = self.get_source_folder_host(msg)
         old = r.json()
-        if 'sourceFolderHost' in old:
+        if old.get('sourceFolderHost') == sfh:
             return
         h = headers | {"If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
-        update = {"sourceFolderHost": self.get_source_folder_host(msg)}
+        update = {"sourceFolderHost": sfh}
         r = requests.patch(
             f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
             headers=h,
