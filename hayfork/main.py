@@ -63,28 +63,42 @@ class Consumer:
         mlzlog.log.info("Decrlaring queue %s", self.cfg.rmq_queue)
         channel.queue_declare(queue=self.cfg.rmq_queue, durable=True)
         channel.basic_qos(prefetch_count=1)
-        channel.basic_consume(queue=self.cfg.rmq_queue, on_message_callback=self.callback)
+        channel.basic_consume(queue=self.cfg.rmq_queue,
+                              on_message_callback=self.callback)
         mlzlog.log.info("Starting to consume. Waiting for messages...")
         channel.start_consuming()
 
     def callback(self, ch, method, properties, body):
-        # parse message
-        msg = Message(**json.loads(body))
-        mlzlog.log.info("Recieved message %r", msg)
-        # hash
-        path = Path(msg.filepath)
-        with path.open("rb", buffering=0) as f:
-            hash = hashlib.file_digest(f, "sha256").hexdigest()
-        mlzlog.log.info("hash: %s", hash)
-        self.work(msg, hash)
-        self.update_scicat(msg, hash)
-        ch.basic_ack(delivery_tag=method.delivery_tag)
+        try:
+            # parse message
+            msg = Message(**json.loads(body))
+            mlzlog.log.info("Recieved message %r", msg)
+            # hash
+            path = Path(msg.filepath)
+            with path.open("rb", buffering=0) as f:
+                hash = hashlib.file_digest(f, "sha256").hexdigest()
+            mlzlog.log.info("hash: %s", hash)
+            self.work(msg, hash)
+            self.update_scicat(msg, hash)
+            ch.basic_ack(delivery_tag=method.delivery_tag)
+        except Exception as e:
+            mlzlog.log.exception(
+                "Failed to process message. "
+                "Body: %r, Error: %r",
+                body,
+                e
+            )
+            # ATTENTION: if no dead letter exchange is configured for the queue,
+            # this will discard messages which threw an exception
+            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
 
     def check_login(self):
         if self.token and self.expires and self.expires.timestamp() > datetime.now().timestamp():
             return
-        credentials = {"username": self.cfg.sc_user, "password": self.cfg.sc_pw}
-        r = requests.post(f"{self.cfg.sc_host}/api/v3/auth/ldap", json=credentials)
+        credentials = {"username": self.cfg.sc_user,
+                       "password": self.cfg.sc_pw}
+        r = requests.post(
+            f"{self.cfg.sc_host}/api/v3/auth/ldap", json=credentials)
         data = r.json()
         self.token = "Bearer " + data.get("access_token")
         self.expires = datetime.fromisoformat(data["created"]) \
@@ -117,7 +131,8 @@ class Consumer:
         old = r.json()
         if old.get('sourceFolderHost') == sfh:
             return
-        h = headers | {"If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
+        h = headers | {
+            "If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
         update = {"sourceFolderHost": sfh}
         r = requests.patch(
             f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
@@ -138,7 +153,8 @@ class Consumer:
         # TODO: compare dataset_id for sanity check
         # TODO: depends on https://github.com/SciCatProject/scicat-backend-next/issues/1969
         #       otherwise change this
-        h = headers | {"If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
+        h = headers | {
+            "If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
         new = []
         for file in old["dataFileList"]:
             if file["path"] == msg.filepath:
@@ -239,7 +255,8 @@ def get_config():
     rmq_pw = os.environ.get("RMQ_PASSWORD")
     if rmq_pw is None:
         raise ValueError("No RabbitMQ password configured for login!")
-    config = Config(consumer, sc_host, sc_user, sc_pw, rmq_host, rmq_port, rmq_queue, rmq_user, rmq_pw)
+    config = Config(consumer, sc_host, sc_user, sc_pw, rmq_host,
+                    rmq_port, rmq_queue, rmq_user, rmq_pw)
     if (rmq_vhost := os.environ.get("RMQ_VHOST")) is not None:
         config.rmq_vhost = rmq_vhost
     if (src := os.environ.get("HAYFORK_SRC")) is not None:
@@ -251,7 +268,8 @@ def get_config():
 
 def main():
     config = get_config()
-    mlzlog.initLogging("hayfork", rootlevel='info', logdir=None)  # only to console
+    mlzlog.initLogging("hayfork", rootlevel='info',
+                       logdir=None)  # only to console
     consumer = config.consumerclass(config)
     consumer.run()
 
