@@ -61,7 +61,6 @@ class Consumer:
         ))
         channel = connection.channel()
         mlzlog.log.info("Decrlaring queue %s", self.cfg.rmq_queue)
-        channel.queue_declare(queue=self.cfg.rmq_queue, durable=True)
         channel.basic_qos(prefetch_count=1)
         channel.basic_consume(queue=self.cfg.rmq_queue,
                               on_message_callback=self.callback)
