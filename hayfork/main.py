@@ -140,6 +140,7 @@ class Consumer:
         )
         if r.status_code == 412:
             raise PreconditionFailed()
+        r.raise_for_status()
         mlzlog.log.info("sourceFolderHost update result: %r", r)
 
     def update_datablock(self, msg, hash):
@@ -156,8 +157,11 @@ class Consumer:
             "If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
         new = []
         for file in old["dataFileList"]:
+            # are in response but not valid for patch
+            file.pop("_id", None)
+            file.pop("id", None)
             if file["path"] == msg.filepath:
-                new.append(file | {"path": "", "chk": hash})
+                new.append(file | {"chk": hash})
             else:
                 # rest should not change
                 new.append(file)
@@ -170,6 +174,7 @@ class Consumer:
         )
         if r.status_code == 412:
             raise PreconditionFailed()
+        r.raise_for_status()
 
     def run(self):
         self.setup_rabbitmq()
