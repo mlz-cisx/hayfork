@@ -126,13 +126,18 @@ class Consumer:
         headers = {"Authorization": self.token}
         r = requests.get(f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
                          headers=headers)
-        sfh = self.get_source_folder_host(msg)
         old = r.json()
-        if old.get('sourceFolderHost') == sfh:
+        current_folder = old.get("sourceFolder")
+        source_folder = self.get_updated_source_folder(msg, current_folder)
+        sfh = self.get_source_folder_host(msg)
+        if old.get('sourceFolderHost') == sfh and current_folder == source_folder:
             return
         h = headers | {
             "If-Unmodified-Since": r.headers["Date"], "If-Match": r.headers["ETag"]}
-        update = {"sourceFolderHost": sfh}
+        update = {
+            "sourceFolderHost": sfh,
+            "sourceFolder": source_folder,
+        }
         r = requests.patch(
             f"{self.cfg.sc_host}/api/v3/datasets/{msg.dataset_id}",
             headers=h,
@@ -187,7 +192,11 @@ class Consumer:
         raise NotImplementedError
 
     def get_source_folder_host(self, msg):
-        """Get the implementation specific sourceFolderHost"""
+        """Get the implementation specific sourceFolderHost."""
+        raise NotImplementedError
+
+    def get_updated_source_folder(self, msg, current_folder):
+        """Get the new sourceFolder if needed."""
         raise NotImplementedError
 
 
@@ -203,6 +212,14 @@ class NFSConsumer(Consumer):
     def get_source_folder_host(self, msg):
         # TODO: From another config var?
         return "nfs://jcnsnfs.jcns.frm2.tum.de"
+
+    def get_updated_source_folder(self, msg, current_folder):
+        if self.sf_rewrite is None:
+            return current_folder
+        orig, new = self.sf_rewrite
+        if Path(current_folder).is_relative_to(new):
+            return current_folder
+        return new / Path(current_folder).relative_to(orig)
 
 
 class S3Consumer(Consumer):
@@ -220,9 +237,11 @@ class Config:
     rmq_queue: str
     rmq_user: str
     rmq_pw: str
+    sf_rewrite = None
     rmq_vhost: str = "/"
     src: Path = Path("/data")
     dest: Path = Path("/dest")
+
 
 
 def get_config():
@@ -267,6 +286,13 @@ def get_config():
         config.src = Path(src)
     if (dest := os.environ.get("HAYFORK_DEST")) is not None:
         config.dest = Path(dest)
+    if (sf_rewrite := os.environ.get("HAYFORK_SOURCE_FOLDER_REWRITE")) is not None:
+        if ':' not in sf_rewrite:
+            raise ValueError(
+                "HAYFORK_SOURCE_FOLDER_REWRITE should be formatted like original_prefix:new_prefix"
+            )
+        orig, new = sf_rewrite.split(":")
+        config.sf_rewrite = (Path(orig), Path(new))
     return config
 
 
