@@ -214,9 +214,9 @@ class NFSConsumer(Consumer):
         return "nfs://jcnsnfs.jcns.frm2.tum.de"
 
     def get_updated_source_folder(self, msg, current_folder):
-        if self.sf_rewrite is None:
+        if self.cfg.sf_rewrite is None:
             return current_folder
-        orig, new = self.sf_rewrite
+        orig, new = self.cfg.sf_rewrite
         if Path(current_folder).is_relative_to(new):
             return current_folder
         return new / Path(current_folder).relative_to(orig)
