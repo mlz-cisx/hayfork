@@ -219,7 +219,7 @@ class NFSConsumer(Consumer):
         orig, new = self.cfg.sf_rewrite
         if Path(current_folder).is_relative_to(new):
             return current_folder
-        return new / Path(current_folder).relative_to(orig)
+        return str(new / Path(current_folder).relative_to(orig))
 
 
 class S3Consumer(Consumer):
