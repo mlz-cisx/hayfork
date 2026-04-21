@@ -1,0 +1,5 @@
+k8s
+Containerfile
+dist
+*.egg-info
+README.md
