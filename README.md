@@ -54,7 +54,7 @@ NFS:
 
 S3:
 
-*currenlty under development*
+*currently under development*
 
 Note
 ----
@@ -66,4 +66,5 @@ References
 ----------
 
 [1] mirrored publicly at https://github.com/mlz-cisx/scicat-ingestor
+
 [2] https://github.com/SciCatProject/backend
